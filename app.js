@@ -33,6 +33,9 @@ let newPlayer = '';
 let showTrash = false;
 let viewEid = null;
 let evForm = { date: '', name: '' };
+let evMode = 'kdk';                         // 대회 탭 만들기: 'kdk' | 'event'(일반 대회, 관리자)
+let kdkForm = null;                         // { date, name, sel: [ids], guests: [names], per, courts, guest }
+const newKdkForm = () => ({ date: today(), name: '', sel: [], guests: [], per: 4, courts: 2, guest: '' });
 let busy = false;
 
 let isAdmin = false, adminEmail = '', signedIn = false;
@@ -47,11 +50,18 @@ const live = () => state.matches.filter(m => !m.deleted_at);
 const trash = () => state.matches.filter(m => m.deleted_at).sort((x, y) => (y.deleted_at > x.deleted_at ? 1 : -1));
 const visiblePlayers = () => state.players.filter(p => !p.deleted_at);
 let PM = new Map();
-const reindex = () => { PM = new Map(state.players.map(p => [p.id, p])); EV = new Map(liveEvents().map(e => [e.date, e])); };
+const reindex = () => {
+  PM = new Map(state.players.map(p => [p.id, p]));
+  EV = new Map(liveEvents().filter(e => !isKdk(e)).map(e => [e.date, e]));
+  KDK = new Map(liveEvents().filter(isKdk).map(e => [e.id, e]));
+};
+const isKdk = e => !!e && e.type === 'kdk';
 const liveEvents = () => (state.events || []).filter(e => !e.deleted_at).sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
-let EV = new Map();                                   // 대회 날짜 → 대회
-const isEventMatch = m => EV.has(m.date);
-const regular = () => live().filter(m => !EV.has(m.date));   // 평소 통계용 (대회 날짜 제외)
+let EV = new Map();                                   // 대회 날짜 → 일반 대회
+let KDK = new Map();                                  // KDK id → KDK
+const isKdkMatch = m => !!m.event_id && KDK.has(m.event_id);
+const isEventMatch = m => EV.has(m.date) || isKdkMatch(m);
+const regular = () => live().filter(m => !isEventMatch(m));   // 평소 통계용 (대회 날짜·KDK 대진표 경기 제외)
 const nameOf = id => (PM.get(id) || {}).name || '(알 수 없음)';
 // 게스트1·용병2·손님 같은 이름이 아닌 항목은 맨 뒤로. 숫자는 크기 순(게스트2 < 게스트10)
 const GUEST_RE = /^(게스트|guest|손님|용병|객원|비회원|임시)/i;
@@ -63,14 +73,17 @@ const names = ids => ids.map(plink).join(' · ');
 /* ---------- data ---------- */
 function fromDb(s, players, matches, events, seasons){
   state.seasons = (seasons || []).map(x => ({ id: x.id, name: x.name, start: x.start_date, end: x.end_date, deleted_at: x.deleted_at || null }));
-  state.events = (events || []).map(e => ({ id: e.id, date: e.date, name: e.name, deleted_at: e.deleted_at || null }));
+  state.events = (events || []).map(e => ({ id: e.id, date: e.date, name: e.name, type: e.type || 'event', config: e.config || null, deleted_at: e.deleted_at || null, created_at: e.created_at || null }));
   state.club = (s && s.club) || '둥지 테니스 클럽';
   state.minGames = s ? s.min_games : 3;
   state.drawAt = s ? s.draw_at : 5;
   state.drawMode = s && s.draw_mode === 'exclude' ? 'exclude' : 'half';
   state.seasonUnit = s && ['quarter', 'half', 'year'].includes(s.season_unit) ? s.season_unit : 'half';
+  state.kdkRank = s && ['wins_diff', 'diff', 'rate'].includes(s.kdk_rank) ? s.kdk_rank : 'wins_diff';
+  state.kdkWin = s && Number.isFinite(+s.kdk_win) && s.kdk_win >= 2 ? +s.kdk_win : 6;
+  state.kdkDraw = s ? s.kdk_draw !== false : true;
   state.players = players.map(p => ({ id: p.id, name: p.name, active: p.active !== false, deleted_at: p.deleted_at || null, created_at: p.created_at || null }));
-  state.matches = matches.map(m => ({ id: m.id, t: Number(m.t) || 0, date: m.date, type: m.type, a: m.a || [], b: m.b || [], sa: m.sa, sb: m.sb, note: m.note || '', deleted_at: m.deleted_at || null, created_at: m.created_at || null }));
+  state.matches = matches.map(m => ({ id: m.id, t: Number(m.t) || 0, date: m.date, type: m.type, a: m.a || [], b: m.b || [], sa: m.sa, sb: m.sb, note: m.note || '', deleted_at: m.deleted_at || null, created_at: m.created_at || null, event_id: m.event_id || null, slot: m.slot || null }));
   reindex();
 }
 async function fetchAll(table){
@@ -115,7 +128,7 @@ async function run(label, fn){
   }
   finally { busy = false; try { localStorage.setItem(CACHE_KEY, JSON.stringify(state)); } catch (e) {} render(); }
 }
-const matchRowDb = m => ({ id: m.id, t: m.t, date: m.date, type: m.type, a: m.a, b: m.b, sa: m.sa, sb: m.sb, note: m.note || '' });
+const matchRowDb = m => Object.assign({ id: m.id, t: m.t, date: m.date, type: m.type, a: m.a, b: m.b, sa: m.sa, sb: m.sb, note: m.note || '' }, m.event_id ? { event_id: m.event_id, slot: m.slot } : {});
 
 /* ---------- stats ---------- */
 /* ---------- 기수 ---------- */
@@ -180,7 +193,7 @@ function periodMatches(onlyType){       // 기간·종류 필터 (대회 경기 
   return live().filter(m => (!from || m.date >= from) && (!to || m.date <= to) && (ty === 'all' || m.type === ty));
 }
 function filteredMatches(onlyType){     // 평소 통계용: 대회 날짜 경기 제외
-  return periodMatches(onlyType).filter(m => !EV.has(m.date));
+  return periodMatches(onlyType).filter(m => !isEventMatch(m));
 }
 function rateOf(r){
   if (state.drawMode === 'exclude') return (r.w + r.l) ? r.w / (r.w + r.l) : 0;
@@ -235,11 +248,11 @@ const streakCell = s => s ? `<span class="${s.endsWith('연승') ? 'pos' : 'neg'
 function render(){
   const root = $('#root');
   const ae = document.activeElement;
-  const keep = ae && ae.dataset && (ae.dataset.form || ae.hasAttribute('data-bulk') || ae.hasAttribute('data-np') || ae.dataset.ev || ae.dataset.sf) ? (ae.dataset.sf ? 'sf:' + ae.dataset.sf : ae.dataset.ev ? 'ev:' + ae.dataset.ev : ae.dataset.form || (ae.hasAttribute('data-bulk') ? 'bulk' : 'np')) : null;
+  const keep = ae && ae.dataset && (ae.dataset.form || ae.hasAttribute('data-bulk') || ae.hasAttribute('data-np') || ae.dataset.ev || ae.dataset.sf || ae.dataset.kf) ? (ae.dataset.kf ? 'kf:' + ae.dataset.kf : ae.dataset.sf ? 'sf:' + ae.dataset.sf : ae.dataset.ev ? 'ev:' + ae.dataset.ev : ae.dataset.form || (ae.hasAttribute('data-bulk') ? 'bulk' : 'np')) : null;
   const y = window.scrollY;
   root.innerHTML = header() + '<main><div class="wrap">' + iconNotice() + body() + '</div></main>';
   window.scrollTo(0, y);
-  if (keep) { const el = keep === 'bulk' ? $('[data-bulk]') : keep === 'np' ? $('[data-np]') : keep.startsWith('ev:') ? $(`[data-ev="${keep.slice(3)}"]`) : keep.startsWith('sf:') ? $(`[data-sf="${keep.slice(3)}"]`) : $(`[data-form="${keep}"]`); if (el && el.tagName !== 'SELECT') el.focus(); }
+  if (keep) { const el = keep === 'bulk' ? $('[data-bulk]') : keep === 'np' ? $('[data-np]') : keep.startsWith('ev:') ? $(`[data-ev="${keep.slice(3)}"]`) : keep.startsWith('sf:') ? $(`[data-sf="${keep.slice(3)}"]`) : keep.startsWith('kf:') ? $(`[data-kf="${keep.slice(3)}"]`) : $(`[data-form="${keep}"]`); if (el && el.tagName !== 'SELECT') el.focus(); }
 }
 function header(){
   const tabs = [['ranking', '순위'], ['events', '대회'], ['add', '경기 입력'], ['matches', '경기 기록'], ['players', '선수'], ['settings', '설정']];
@@ -345,10 +358,10 @@ function seasonsHistoryCard(){
 
 function matchRow(m, restore){
   const aWin = m.sa > m.sb, bWin = m.sb > m.sa;
-  const btn = !canEdit(m) ? '<span></span>' : restore
+  const btn = (isKdkMatch(m) && !restore) ? `<button class="ghost tiny" data-act="event" data-id="${esc(m.event_id)}">KDK</button>` : !canEdit(m) ? '<span></span>' : restore
     ? `<span class="mbtns"><button class="ghost tiny" data-act="restorematch" data-id="${esc(m.id)}">되살리기</button><button class="ghost tiny purge" data-act="purgematch" data-id="${esc(m.id)}">완전 삭제</button></span>`
     : `<span class="mbtns"><button class="x" data-act="editmatch" data-id="${esc(m.id)}" title="수정">✎</button><button class="x" data-act="delmatch" data-id="${esc(m.id)}" title="휴지통으로">✕</button></span>`;
-  return `<div class="match"><span class="badge ${m.type}">${m.type === 'D' ? '복식' : '단식'}${EV.has(m.date) ? ' 🏆' : ''}</span>
+  return `<div class="match"><span class="badge ${m.type}">${m.type === 'D' ? '복식' : '단식'}${isKdkMatch(m) ? ' KDK' : EV.has(m.date) ? ' 🏆' : ''}</span>
     <span class="side ${aWin ? 'win' : ''}">${names(m.a)}</span>
     <span class="score">${m.sa} : ${m.sb}${isDraw(m) ? '<span class="drawtag">무승부</span>' : ''}</span>
     <span class="side b ${bWin ? 'win' : ''}">${names(m.b)}</span>
@@ -533,11 +546,94 @@ function playerView(pid){
 /* ---------- 대회 ---------- */
 const MEDAL = ['🥇', '🥈', '🥉'];
 function eventResult(ev){
-  const ms = live().filter(m => m.date === ev.date);
+  if (isKdk(ev)) return kdkResult(ev);
+  const ms = live().filter(m => m.date === ev.date && !m.event_id);
   const { P, pairs } = computeStats(ms);
   const ind = Object.values(P); assignRanks(ind);
   const prs = Object.values(pairs); assignRanks(prs);
   return { ms, ind, prs };
+}
+
+/* ---------- KDK ---------- */
+const KDK_RANK = {
+  wins_diff: { label: '승수 → 게임 득실', cmp: (x, y) => (y.w - x.w) || (y.diff - x.diff) },
+  diff: { label: '게임 득실 → 승수', cmp: (x, y) => (y.diff - x.diff) || (y.w - x.w) },
+  rate: { label: '승률 → 승수 → 게임 득실', cmp: (x, y) => (y.rate - x.rate) || (y.w - x.w) || (y.diff - x.diff) },
+};
+const kdkCmp = () => (KDK_RANK[state.kdkRank] || KDK_RANK.wins_diff).cmp;
+function assignRanksBy(rows, cmp){
+  rows.sort(cmp);
+  rows.forEach((r, i) => { const p = rows[i - 1]; r.rank = (p && !cmp(p, r)) ? p.rank : i + 1; });
+}
+const kdkSlots = ev => { const out = []; ((ev.config && ev.config.rounds) || []).forEach((rd, r) => rd.forEach((g, j) => out.push({ r, j, slot: r + '-' + j, a: g.a, b: g.b }))); return out; };
+const kdkMatches = ev => live().filter(m => m.event_id === ev.id);
+function kdkResult(ev){
+  const ms = kdkMatches(ev);
+  const { P } = computeStats(ms);
+  for (const id of ((ev.config && ev.config.players) || [])) if (!P[id]) P[id] = { id, n: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, seq: [], partners: {}, opps: {}, rate: 0, diff: 0 };
+  const ind = Object.values(P); assignRanksBy(ind, kdkCmp());
+  return { ms, ind, prs: [], total: kdkSlots(ev).length };
+}
+function kdkScoreErr(sa, sb){
+  const W = state.kdkWin, D = state.kdkDraw;
+  if (sa === sb) return D && sa === W - 1 ? '' : D ? `동점은 ${W - 1}:${W - 1}만 무승부예요.` : '무승부 없이 승부를 가려 주세요.';
+  const hi = Math.max(sa, sb), lo = Math.min(sa, sb), maxLo = D ? W - 2 : W - 1;
+  if (hi !== W || lo > maxLo) return `${W}게임 선승이에요. ${W}:0 ~ ${W}:${maxLo} 사이로 입력해 주세요.`;
+  return '';
+}
+const canEditKdk = ev => canAdmin() || (canAdd() && inWindow(ev));
+
+// 대진표 만들기: 모두 같은 경기 수, 같은 파트너 반복 최소, 같은 상대 반복 최소, 연속 휴식 최소
+function makeKdkSchedule(ids, per, courts){
+  const N = ids.length, M = N * per / 4, C = Math.max(1, Math.min(courts, Math.floor(N / 4)));
+  const key = (a, b) => a < b ? a + '|' + b : b + '|' + a;
+  const shuffle = arr => { for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; };
+  function attempt(){
+    const games = {}, rest = {}; ids.forEach(i => { games[i] = 0; rest[i] = 0; });
+    const partner = new Map(), opp = new Map(), inc = (mp, k) => mp.set(k, (mp.get(k) || 0) + 1);
+    const pc = A => (partner.get(key(A[0], A[1])) || 0) * 100;
+    const oc = (A, B) => { let t = 0; for (const a of A) for (const b of B) { const v = opp.get(key(a, b)) || 0; t += v * v * 8; } return t; };
+    const rounds = []; let made = 0, cost = 0;
+    while (made < M) {
+      const k = Math.min(C, M - made);
+      const cand = ids.filter(i => games[i] < per).map(i => ({ i, s: games[i] * 10 - rest[i] * 4 + Math.random() * 3 })).sort((a, b) => a.s - b.s).map(x => x.i);
+      if (cand.length < 4 * k) return null;
+      const pick = cand.slice(0, 4 * k);
+      let bestG = null, bestC = Infinity;
+      for (let t = 0; t < 80; t++) {
+        const sh = shuffle(pick.slice()), gs = []; let c = 0;
+        for (let j = 0; j < k; j++) {
+          const q = sh.slice(j * 4, j * 4 + 4);
+          let bo = null, bc = Infinity;
+          for (const [A, B] of [[[q[0], q[1]], [q[2], q[3]]], [[q[0], q[2]], [q[1], q[3]]], [[q[0], q[3]], [q[1], q[2]]]]) {
+            const cc = pc(A) + pc(B) + oc(A, B); if (cc < bc) { bc = cc; bo = [A, B]; }
+          }
+          gs.push(bo); c += bc;
+        }
+        if (c < bestC) { bestC = c; bestG = gs; }
+      }
+      for (const [A, B] of bestG) {
+        inc(partner, key(A[0], A[1])); inc(partner, key(B[0], B[1]));
+        for (const a of A) for (const b of B) inc(opp, key(a, b));
+        for (const x of A.concat(B)) games[x]++;
+      }
+      const playing = new Set(bestG.flat(2));
+      for (const i of ids) { if (playing.has(i)) rest[i] = 0; else if (games[i] < per) { rest[i]++; if (rest[i] >= 2) cost += 30; } }
+      cost += bestC; rounds.push(bestG.map(([A, B]) => ({ a: A, b: B }))); made += k;
+    }
+    return { rounds, cost };
+  }
+  let best = null;
+  for (let t = 0; t < 300; t++) { const r = attempt(); if (r && (!best || r.cost < best.cost)) { best = r; if (best.cost === 0) break; } }
+  return best ? best.rounds : null;
+}
+function kdkFormInfo(f){
+  const n = f.sel.length + f.guests.length, per = +f.per, courts = +f.courts;
+  let err = '';
+  if (n < 5) err = '참가자를 5명 이상 골라 주세요.';
+  else if ((n * per) % 4) err = `${n}명이 ${per}경기씩이면 경기 수가 딱 나누어떨어지지 않아요. 1인당 경기 수나 인원을 바꿔 주세요.`;
+  const M = n * per / 4, C = Math.max(1, Math.min(courts, Math.floor(n / 4)));
+  return { n, per, courts: C, M, R: Math.ceil(M / C), err };
 }
 function podium(rows, label){
   const top = rows.filter(r => r.rank <= 3);
@@ -549,26 +645,119 @@ function podium(rows, label){
 function eventsView(){
   const evs = liveEvents();
   const admin = canAdmin();
-  return `${admin ? `<div class="card"><h2>대회 지정</h2>
-    <p class="help" style="margin-top:0">날짜를 대회로 지정하면 그날 경기는 대회 기록으로만 집계되고, 평소 순위와 통계에서는 빠져요.</p>
+  const mode = admin ? evMode : 'kdk';
+  const createCard = conn !== 'ok' ? '' : `<div class="card"><h2>새로 만들기</h2>
+    ${admin ? `<div class="seg" style="margin-bottom:12px"><button type="button" data-act="evmode" data-v="kdk" class="${mode === 'kdk' ? 'on' : ''}">KDK</button><button type="button" data-act="evmode" data-v="event" class="${mode === 'event' ? 'on' : ''}">일반 대회</button></div>` : ''}
+    ${mode === 'kdk' ? kdkFormHtml() : `<p class="help" style="margin-top:0">날짜를 대회로 지정하면 그날 경기는 대회 기록으로만 집계되고, 평소 순위와 통계에서는 빠져요.</p>
     <form id="eventform" class="row" autocomplete="off">
       <input type="date" data-ev="date" value="${esc(evForm.date || today())}" required>
       <input type="text" data-ev="name" value="${esc(evForm.name)}" placeholder="대회 이름 (예: 송년 대회)" style="flex:1;min-width:160px" required>
       <button class="primary" type="submit" ${busy ? 'disabled' : ''}>지정</button>
-    </form></div>` : ''}
-  <div class="card"><h2>대회 목록<small>${evs.length}개</small></h2>
+    </form>`}</div>`;
+  return createCard + `<div class="card"><h2>대회 · KDK 목록<small>${evs.length}개</small></h2>
   ${evs.length ? evs.map(ev => {
-    const { ms, ind } = eventResult(ev);
-    const win = ind.filter(r => r.rank === 1);
+    const res = eventResult(ev);
+    const win = res.ind.filter(r => r.rank === 1 && r.n > 0);
+    const kd = isKdk(ev), done = kd ? res.ms.length >= res.total : true;
     return `<button class="evrow" data-act="event" data-id="${esc(ev.id)}">
-      <span class="evname">🏆 ${esc(ev.name)}</span>
-      <span class="muted small">${dayLabel(ev.date)} · ${ms.length}경기</span>
-      <span class="small">${win.length ? '우승 ' + win.map(r => esc(nameOf(r.id))).join(', ') : (ev.date > today() ? '예정' : '경기 기록 없음')}</span></button>`;
-  }).join('') : `<p class="muted small">아직 지정된 대회가 없어요.${admin ? '' : ' 대회 지정은 관리자가 해요.'}</p>`}
+      <span class="evname">${kd ? '<span class="badge">KDK</span> ' : '🏆 '}${esc(ev.name)}</span>
+      <span class="muted small">${dayLabel(ev.date)} · ${kd ? `${res.ms.length}/${res.total}경기 · ${res.ind.length}명` : res.ms.length + '경기'}</span>
+      <span class="small">${win.length && done ? '우승 ' + win.map(r => esc(nameOf(r.id))).join(', ') : kd && res.ms.length ? '진행 중' : (ev.date > today() ? '예정' : '경기 기록 없음')}</span></button>`;
+  }).join('') : '<p class="muted small">아직 대회나 KDK가 없어요.</p>'}
   </div>`;
 }
+function kdkFormHtml(){
+  if (!kdkForm) kdkForm = newKdkForm();
+  const f = kdkForm, info = kdkFormInfo(f);
+  const list = visiblePlayers().filter(p => p.active !== false).sort((a, b) => nameCmp(a.name, b.name));
+  return `<form id="kdkform" autocomplete="off">
+    <p class="help" style="margin-top:0">참가자를 고르면 매 경기 파트너와 상대가 바뀌는 대진표를 만들어 줘요. KDK 경기는 평소 순위·통계에서 빠지고 여기서 따로 순위를 매겨요.</p>
+    <div class="row" style="gap:10px;margin-bottom:10px">
+      <label class="field" style="margin:0"><span>날짜</span><input type="date" data-kf="date" value="${esc(f.date)}"></label>
+      <label class="field" style="margin:0;flex:1;min-width:150px"><span>이름</span><input type="text" data-kf="name" value="${esc(f.name)}" placeholder="예: 12월 정기 KDK"></label>
+    </div>
+    <div class="field"><span>참가자 (${info.n}명 선택)</span>
+      <div class="pickgrid">${list.map(p => `<button type="button" class="pick ${f.sel.includes(p.id) ? 'on' : ''}" data-act="kdkpick" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join('')}
+      ${f.guests.map((g, i) => `<button type="button" class="pick on guest" data-act="kdkunguest" data-i="${i}">${esc(g)} ✕</button>`).join('')}</div>
+      <div class="row" style="margin-top:6px"><input type="text" data-kf="guest" value="${esc(f.guest)}" placeholder="게스트·새 선수 이름" style="flex:1;min-width:140px"><button type="button" class="ghost tiny" data-act="kdkguest">추가</button></div>
+    </div>
+    <div class="row" style="gap:14px">
+      <label class="field" style="margin:0"><span>1인당 경기 수</span><select data-kf="per">${[3, 4, 5, 6].map(v => `<option value="${v}" ${+f.per === v ? 'selected' : ''}>${v}경기</option>`).join('')}</select></label>
+      <label class="field" style="margin:0"><span>코트 수</span><select data-kf="courts">${[1, 2, 3, 4].map(v => `<option value="${v}" ${+f.courts === v ? 'selected' : ''}>${v}면</option>`).join('')}</select></label>
+    </div>
+    <p class="help">${info.err ? `<span class="err">${esc(info.err)}</span>` : `총 <b>${info.M}경기</b> · 코트 ${info.courts}면에서 <b>${info.R}라운드</b> · 규칙: ${state.kdkWin}게임 선승${state.kdkDraw ? `, ${state.kdkWin - 1}:${state.kdkWin - 1} 무승부` : ', 무승부 없음'} · 순위 ${KDK_RANK[state.kdkRank].label}`}</p>
+    <div class="row end"><button class="primary" type="submit" ${info.err || busy ? 'disabled' : ''}>대진표 만들기</button></div>
+  </form>`;
+}
+function kdkView(ev){
+  const { ms, ind, total } = kdkResult(ev);
+  const cfg = ev.config || {}, slots = kdkSlots(ev);
+  const bySlot = new Map(ms.map(m => [m.slot, m]));
+  const ed = canEditKdk(ev), done = ms.length >= total;
+  const back = `<button class="back" data-act="tab" data-v="events">‹ 대회 목록</button>`;
+  const head = `<div class="card evhead"><div class="muted small">${dayLabel(ev.date)} · <span class="badge">KDK</span></div>
+    ${ed ? `<input class="evtitle" type="text" data-evname="${esc(ev.id)}" value="${esc(ev.name)}">` : `<h2 class="evtitle">${esc(ev.name)}</h2>`}
+    <div class="muted small">참가 ${(cfg.players || []).length}명 · 1인당 ${cfg.per}경기 · 코트 ${cfg.courts}면 · 진행 ${ms.length}/${total}경기</div></div>`;
+  const rankLabel = KDK_RANK[state.kdkRank].label;
+  const row = r => `<tr class="${r.rank === 1 && r.n ? 'rank1' : ''}"><td>${r.n ? r.rank : '–'}</td><td class="name">${plink(r.id)}</td><td>${r.n}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${diffCell(r.diff)}</td><td>${r.n ? pct(r.rate) : '–'}</td></tr>`;
+  const podiumHtml = ms.length ? podium(ind.filter(r => r.n > 0)) : '';
+  const roundsHtml = (cfg.rounds || []).map((rd, r) => {
+    const playing = new Set(rd.flatMap(g => g.a.concat(g.b)));
+    const resting = (cfg.players || []).filter(id => !playing.has(id));
+    return `<div class="card kround"><h2>${r + 1}라운드</h2>${rd.map((g, j) => {
+      const m = bySlot.get(r + '-' + j);
+      const aw = m && m.sa > m.sb, bw = m && m.sb > m.sa;
+      const can = m ? canEdit(m) : canAdd();
+      return `<div class="kgame"><span class="muted small">코트 ${j + 1}</span>
+        <span class="side ${aw ? 'win' : ''}">${names(g.a)}</span>
+        ${m ? `<span class="score">${m.sa} : ${m.sb}${isDraw(m) ? '<span class="drawtag">무승부</span>' : ''}</span>` : '<span class="score muted">vs</span>'}
+        <span class="side b ${bw ? 'win' : ''}">${names(g.b)}</span>
+        ${can ? `<button class="${m ? 'x' : 'primary tiny'}" data-act="kdkscore" data-id="${esc(ev.id)}" data-slot="${r}-${j}">${m ? '✎' : '점수'}</button>` : '<span></span>'}</div>`;
+    }).join('')}${resting.length ? `<div class="muted small" style="margin-top:6px">쉬는 사람: ${resting.map(id => esc(nameOf(id))).join(', ')}</div>` : ''}</div>`;
+  }).join('');
+  return back + head + `
+  ${podiumHtml ? `<div class="card"><h2>${done ? '시상' : '현재 순위 1~3위'}<small>${rankLabel}</small></h2>${podiumHtml}</div>` : ''}
+  <div class="card"><h2>순위<small>${rankLabel}${done ? '' : ' · 진행 중'}</small></h2>
+    <div class="tablewrap"><table><thead><tr><th>순위</th><th class="name">이름</th><th>경기</th><th>승</th><th>무</th><th>패</th><th>득실</th><th>승률</th></tr></thead><tbody>${ind.map(row).join('')}</tbody></table></div></div>
+  ${roundsHtml}
+  ${ed ? `<div class="card"><h2>KDK 관리</h2><p class="help" style="margin-top:0">이름은 위 제목을 눌러 고칠 수 있어요. 점수를 넣기 전까지는 대진표를 다시 섞을 수 있어요. KDK를 지우면 입력한 결과도 휴지통으로 옮겨져요.</p>
+    <div class="row end">${ms.length ? '' : `<button class="ghost" data-act="kdkshuffle" data-id="${esc(ev.id)}">다시 섞기</button>`}<button class="danger" data-act="kdkdelete" data-id="${esc(ev.id)}">KDK 지우기</button></div></div>` : ''}`;
+}
+function kdkScoreDialog(ev, g, m){
+  return new Promise(res => {
+    const W = state.kdkWin, D = state.kdkDraw, maxLo = D ? W - 2 : W - 1, quick = [];
+    for (let i = 0; i <= maxLo; i++) quick.push(W + ':' + i);
+    if (D) quick.push((W - 1) + ':' + (W - 1));
+    for (let i = 0; i <= maxLo; i++) quick.push(i + ':' + W);
+    const d = document.createElement('div'); d.className = 'modal-bg';
+    d.innerHTML = `<div class="modal"><h2 style="margin:0 0 10px;font-size:17px">점수 입력</h2>
+      <div class="kdlg"><b>${esc(g.a.map(nameOf).join(' · '))}</b><span class="muted">vs</span><b>${esc(g.b.map(nameOf).join(' · '))}</b></div>
+      <div class="scorebox"><input type="number" min="0" max="99" inputmode="numeric" class="k-sa" value="${m ? m.sa : ''}"><b>:</b><input type="number" min="0" max="99" inputmode="numeric" class="k-sb" value="${m ? m.sb : ''}"></div>
+      <div class="quick">${quick.map(q => `<button type="button" data-q="${q}">${q}</button>`).join('')}</div>
+      <div class="err k-err" style="min-height:1em"></div>
+      <div class="row" style="justify-content:space-between;margin-top:6px">
+        ${m ? '<button class="ghost k-clear" style="color:var(--loss)">결과 지우기</button>' : '<span></span>'}
+        <span class="row"><button class="ghost k-cancel">취소</button><button class="primary k-save">저장</button></span></div></div>`;
+    const close = v => { d.remove(); res(v); };
+    d.addEventListener('click', e => {
+      if (e.target === d || e.target.closest('.k-cancel')) return close(null);
+      const q = e.target.closest('[data-q]');
+      if (q) { const [x, y] = q.dataset.q.split(':'); d.querySelector('.k-sa').value = x; d.querySelector('.k-sb').value = y; return; }
+      if (e.target.closest('.k-clear')) return close({ clear: true });
+      if (e.target.closest('.k-save')) {
+        const sa = parseInt(d.querySelector('.k-sa').value, 10), sb2 = parseInt(d.querySelector('.k-sb').value, 10);
+        const err = !Number.isFinite(sa) || !Number.isFinite(sb2) || sa < 0 || sb2 < 0 ? '점수를 입력해 주세요.' : kdkScoreErr(sa, sb2);
+        if (err) { d.querySelector('.k-err').textContent = err; return; }
+        close({ sa, sb: sb2 });
+      }
+    });
+    document.body.appendChild(d);
+  });
+}
 function eventView(eid){
-  const ev = liveEvents().find(e => e.id === eid);
+  const kev = liveEvents().find(e => e.id === eid);
+  if (isKdk(kev)) return kdkView(kev);
+  const ev = kev;
   if (!ev) { view = 'events'; return eventsView(); }
   const { ms, ind, prs } = eventResult(ev);
   const back = `<button class="back" data-act="tab" data-v="events">‹ 대회 목록</button>`;
@@ -607,8 +796,8 @@ function playerEventsCard(pid){
   const rows = [];
   for (const ev of liveEvents()) {
     const { ind } = eventResult(ev);
-    const r = ind.find(x => x.id === pid);
-    if (r) rows.push(`<tr><td>${r.rank <= 3 ? MEDAL[r.rank - 1] : r.rank + '위'}</td><td class="name"><a class="p" data-act="event" data-id="${esc(ev.id)}">${esc(ev.name)}</a> <span class="muted small">${esc(ev.date)}</span></td><td>${wdl(r)}</td><td>${pct(r.rate)}</td></tr>`);
+    const r = ind.find(x => x.id === pid && x.n > 0);
+    if (r) rows.push(`<tr><td>${r.rank <= 3 ? MEDAL[r.rank - 1] : r.rank + '위'}</td><td class="name"><a class="p" data-act="event" data-id="${esc(ev.id)}">${esc(ev.name)}</a>${isKdk(ev) ? ' <span class="badge">KDK</span>' : ''} <span class="muted small">${esc(ev.date)}</span></td><td>${wdl(r)}</td><td>${pct(r.rate)}</td></tr>`);
   }
   if (!rows.length) return '';
   return `<div class="card"><h2>대회 성적</h2><div class="tablewrap"><table><tbody>${rows.join('')}</tbody></table></div></div>`;
@@ -625,6 +814,16 @@ function adminCard(){
       <label class="field"><span>비밀번호</span><input type="password" name="password" autocomplete="current-password" required></label>
       <div class="row end"><button class="primary" type="submit" ${conn === 'ok' ? '' : 'disabled'}>로그인</button></div>
     </form></div>`;
+}
+function kdkRulesCard(ed){
+  const W = state.kdkWin;
+  return `<div class="card"><h2>KDK 규칙</h2>
+    <p class="help" style="margin-top:0">KDK 경기의 점수 규칙과 순위 기준이에요. 평소 경기 설정과는 따로예요. 바꾸면 지난 KDK 순위도 새 기준으로 다시 계산돼요.${ed ? '' : ' 규칙은 관리자만 바꿀 수 있어요.'}</p>
+    <label class="field"><span>순위 기준</span><select data-set="kdkRank" ${ed ? '' : 'disabled'}>${opt(Object.entries(KDK_RANK).map(([k, v]) => [k, v.label]), state.kdkRank)}</select></label>
+    <div class="row" style="gap:14px">
+      <label class="field" style="margin:0"><span>몇 게임 선승</span><select data-set="kdkWin" ${ed ? '' : 'disabled'}>${[4, 5, 6, 7, 8].map(v => `<option value="${v}" ${W === v ? 'selected' : ''}>${v}게임</option>`).join('')}</select></label>
+      <label class="field" style="margin:0"><span>무승부</span><select data-set="kdkDraw" ${ed ? '' : 'disabled'}><option value="1" ${state.kdkDraw ? 'selected' : ''}>${W - 1}:${W - 1}이면 무승부</option><option value="0" ${state.kdkDraw ? '' : 'selected'}>무승부 없음 (${W}:${W - 1}까지)</option></select></label>
+    </div></div>`;
 }
 function seasonsCard(ed){
   const list = liveSeasons();
@@ -661,6 +860,7 @@ function settingsView(){
     <label class="field"><span>승률 계산 방식</span><select data-set="drawMode" ${ed ? '' : 'disabled'}>${opt([['half', '무승부 = 0.5승  (승 + 무×0.5) ÷ 경기'], ['exclude', '무승부 제외  승 ÷ (승 + 패)']], state.drawMode)}</select></label>
   </div>
   ${seasonsCard(ed)}
+  ${kdkRulesCard(ed)}
   <div class="card"><h2>앱으로 설치하기</h2>
     <p class="help" style="margin:0">
       <b>아이폰:</b> 사파리에서 이 페이지 → 공유 버튼 → '홈 화면에 추가'<br>
@@ -751,11 +951,11 @@ async function copy(text, label){
 function csv(){
   const q = v => /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
   const rows = [['날짜', '종류', '팀A', '팀A 점수', '팀B 점수', '팀B', '승리', '대회', '메모']];
-  for (const m of live().sort(byDate)) rows.push([m.date, m.type === 'D' ? '복식' : '단식', m.a.map(nameOf).join(' / '), String(m.sa), String(m.sb), m.b.map(nameOf).join(' / '), m.sa > m.sb ? 'A' : m.sb > m.sa ? 'B' : '무승부', EV.has(m.date) ? EV.get(m.date).name : '', m.note || '']);
+  for (const m of live().sort(byDate)) rows.push([m.date, m.type === 'D' ? '복식' : '단식', m.a.map(nameOf).join(' / '), String(m.sa), String(m.sb), m.b.map(nameOf).join(' / '), m.sa > m.sb ? 'A' : m.sb > m.sa ? 'B' : '무승부', isKdkMatch(m) ? KDK.get(m.event_id).name + ' (KDK)' : EV.has(m.date) ? EV.get(m.date).name : '', m.note || '']);
   return rows.map(r => r.map(q).join(',')).join('\n');
 }
 function go(v, pid){ view = v; viewPid = pid || null; if (VIEWS.includes(v) && location.hash.slice(1) !== v) { try { history.replaceState(null, '', '#' + v); } catch (e) {} } render(); window.scrollTo(0, 0); }
-const settingsRow = () => ({ club: state.club, min_games: state.minGames, draw_at: state.drawAt, draw_mode: state.drawMode, season_unit: state.seasonUnit });
+const settingsRow = () => ({ club: state.club, min_games: state.minGames, draw_at: state.drawAt, draw_mode: state.drawMode, season_unit: state.seasonUnit, kdk_rank: state.kdkRank, kdk_win: state.kdkWin, kdk_draw: state.kdkDraw });
 
 /* ---------- events ---------- */
 const root = $('#root');
@@ -768,6 +968,58 @@ root.addEventListener('click', async e => {
     case 'copyurl': copy(APP_URL, '앱 주소를'); break;
     case 'player': go('player', id); break;
     case 'event': viewEid = id; go('event'); break;
+    case 'evmode': evMode = el.dataset.v === 'event' ? 'event' : 'kdk'; render(); break;
+    case 'kdkpick': { if (!kdkForm) break; const i = kdkForm.sel.indexOf(id); if (i >= 0) kdkForm.sel.splice(i, 1); else kdkForm.sel.push(id); render(); break; }
+    case 'kdkunguest': { if (!kdkForm) break; kdkForm.guests.splice(+el.dataset.i, 1); render(); break; }
+    case 'kdkguest': {
+      if (!kdkForm) break;
+      const n = (kdkForm.guest || '').trim(); kdkForm.guest = '';
+      if (!n) { render(); break; }
+      const p = visiblePlayers().find(x => x.name === n);
+      if (p) { if (!kdkForm.sel.includes(p.id)) kdkForm.sel.push(p.id); }
+      else if (!kdkForm.guests.includes(n)) kdkForm.guests.push(n);
+      render(); setTimeout(() => { const i = $('[data-kf="guest"]'); if (i) i.focus(); }, 0);
+      break;
+    }
+    case 'kdkscore': {
+      const ev = KDK.get(id), slot = el.dataset.slot; if (!ev || !slot) break;
+      const [r, j] = slot.split('-').map(Number); const g = ev.config.rounds[r] && ev.config.rounds[r][j]; if (!g) break;
+      const m = kdkMatches(ev).find(x => x.slot === slot);
+      if (m ? !canEdit(m) : !canAdd()) break;
+      const out = await kdkScoreDialog(ev, g, m); if (!out) break; mark();
+      if (out.clear) {
+        m.deleted_at = new Date().toISOString(); render();
+        if (await run('결과 지우기', () => sb.from('matches').update({ deleted_at: m.deleted_at }).eq('id', m.id))) toast('결과를 지웠어요.');
+      } else if (m) {
+        m.sa = out.sa; m.sb = out.sb; render();
+        if (await run('점수 수정', () => sb.from('matches').update({ sa: out.sa, sb: out.sb }).eq('id', m.id))) toast('점수를 고쳤어요.');
+      } else {
+        const nm = { id: uid(), t: Date.now(), date: ev.date, type: 'D', a: g.a, b: g.b, sa: out.sa, sb: out.sb, note: '', deleted_at: null, created_at: new Date().toISOString(), event_id: ev.id, slot };
+        state.matches.push(nm); render();
+        if (await run('점수 입력', () => sb.from('matches').insert(matchRowDb(nm)))) toast('점수를 넣었어요.');
+      }
+      break;
+    }
+    case 'kdkshuffle': {
+      const ev = KDK.get(id); if (!ev || !canEditKdk(ev) || kdkMatches(ev).length) break; mark();
+      const c = ev.config, rounds = makeKdkSchedule(c.players, c.per, c.courts);
+      if (!rounds) { toast('대진표를 다시 만들지 못했어요.'); break; }
+      ev.config = Object.assign({}, c, { rounds }); render();
+      if (await run('다시 섞기', () => sb.from('events').update({ config: ev.config }).eq('id', id))) toast('대진표를 다시 섞었어요.');
+      break;
+    }
+    case 'kdkdelete': {
+      const ev = KDK.get(id); if (!ev || !canEditKdk(ev)) break; mark();
+      const ms = kdkMatches(ev);
+      if (!(await ask(`'${ev.name}' KDK를 지울까요?${ms.length ? `\n입력한 결과 ${ms.length}경기도 휴지통으로 옮겨져요.` : ''}`, '지우기', true))) break;
+      const now = new Date().toISOString();
+      ev.deleted_at = now; ms.forEach(m => { m.deleted_at = now; }); reindex(); go('events');
+      if (await run('KDK 지우기', async () => {
+        const r1 = await sb.from('events').update({ deleted_at: now }).eq('id', id); if (r1.error) throw r1.error;
+        return ms.length ? sb.from('matches').update({ deleted_at: now }).eq('event_id', id) : null;
+      })) toast('KDK를 지웠어요.');
+      break;
+    }
     case 'seasonview': filter.period = 'season:' + id; periodTouched = true; go('ranking'); break;
     case 'delseason': {
       if (!canAdmin()) break; mark();
@@ -889,10 +1141,12 @@ root.addEventListener('input', e => {
   else if (t.hasAttribute('data-np')) newPlayer = t.value;
   else if (t.dataset.ev) evForm[t.dataset.ev] = t.value;
   else if (t.dataset.sf) seasonForm[t.dataset.sf] = t.value;
+  else if (t.dataset.kf && kdkForm) kdkForm[t.dataset.kf] = t.value;
 });
 root.addEventListener('change', async e => {
   const t = e.target;
   if (t.dataset.f) { filter[t.dataset.f] = t.value; if (t.dataset.f === 'period') periodTouched = true; render(); }
+  else if (t.dataset.kf && kdkForm) { kdkForm[t.dataset.kf] = t.value; if (t.dataset.kf === 'per' || t.dataset.kf === 'courts') render(); }
   else if (t.dataset.form) { form[t.dataset.form] = t.value; if (t.dataset.form === 'date') render(); }
   else if (t.dataset.set) {
     if (!canAdmin()) return; mark();
@@ -900,6 +1154,9 @@ root.addEventListener('change', async e => {
     if (k === 'club') state.club = t.value.trim() || state.club;
     else if (k === 'drawAt') state.drawAt = Math.max(1, parseInt(t.value, 10) || 5);
     else if (k === 'drawMode') state.drawMode = t.value === 'exclude' ? 'exclude' : 'half';
+    else if (k === 'kdkRank') state.kdkRank = KDK_RANK[t.value] ? t.value : 'wins_diff';
+    else if (k === 'kdkWin') state.kdkWin = Math.max(2, Math.min(9, parseInt(t.value, 10) || 6));
+    else if (k === 'kdkDraw') state.kdkDraw = t.value === '1';
     else if (k === 'seasonUnit') { state.seasonUnit = ['quarter', 'half', 'year'].includes(t.value) ? t.value : 'half'; seasonForm = { name: '', start: '', end: '' }; }
     else state.minGames = Math.max(0, parseInt(t.value, 10) || 0);
     render();
@@ -915,8 +1172,8 @@ root.addEventListener('change', async e => {
     if (await run('기수 수정', () => sb.from('seasons').update({ name: nv.name, start_date: nv.start, end_date: nv.end }).eq('id', x.id))) toast(`'${nv.name}' 기수를 고쳤어요.`);
   }
   else if (t.dataset.evname) {
-    if (!canAdmin()) return; mark();
     const ev = liveEvents().find(e => e.id === t.dataset.evname); const v = t.value.trim();
+    if (!ev || !(isKdk(ev) ? canEditKdk(ev) : canAdmin())) return; mark();
     if (!ev || !v || v === ev.name) { render(); return; }
     ev.name = v; reindex(); render();
     if (await run('대회 이름 변경', () => sb.from('events').update({ name: v }).eq('id', ev.id))) toast('대회 이름을 바꿨어요.');
@@ -944,12 +1201,28 @@ root.addEventListener('submit', async e => {
     if (await run('기수 추가', () => sb.from('seasons').insert({ id: x.id, name, start_date: start, end_date: end }))) toast(`'${name}' 기수를 추가했어요.`);
     return;
   }
+  if (e.target.id === 'kdkform') {
+    if (!canAdd() || !kdkForm) return; mark();
+    const f = kdkForm, info = kdkFormInfo(f);
+    if (info.err) { toast(info.err); return; }
+    const { add, revive, map } = resolveNames(f.guests);
+    const ids = f.sel.concat(f.guests.map(n => map[n]));
+    const rounds = makeKdkSchedule(ids, info.per, info.courts);
+    if (!rounds) { toast('대진표를 만들지 못했어요. 인원이나 경기 수를 바꿔 주세요.'); return; }
+    const date = f.date || today();
+    const name = (f.name || '').trim() || `${+date.slice(5, 7)}월 ${+date.slice(8, 10)}일 KDK`;
+    const ev = { id: uid(), date, name, type: 'kdk', config: { players: ids, per: info.per, courts: info.courts, rounds }, deleted_at: null, created_at: new Date().toISOString() };
+    state.players.push(...add); revive.forEach(p => { p.deleted_at = null; p.active = true; });
+    state.events = (state.events || []).concat(ev); reindex(); kdkForm = null; viewEid = ev.id; go('event');
+    if (await run('KDK 만들기', async () => { await savePlayers(add, revive); return sb.from('events').insert({ id: ev.id, date, name, type: 'kdk', config: ev.config }); })) toast('대진표를 만들었어요. 경기 칸의 [점수]를 눌러 결과를 넣어 주세요.');
+    return;
+  }
   if (e.target.id === 'eventform') {
     if (!canAdmin()) return; mark();
     const date = evForm.date || today(), name = evForm.name.trim();
     if (!name) { toast('대회 이름을 넣어 주세요.'); return; }
     if (EV.has(date)) { toast(date + '은 이미 대회로 지정되어 있어요.'); return; }
-    const old = (state.events || []).find(x => x.date === date);
+    const old = (state.events || []).find(x => x.date === date && !isKdk(x));
     let ev;
     if (old) { old.name = name; old.deleted_at = null; ev = old; }
     else { ev = { id: uid(), date, name, deleted_at: null }; state.events = (state.events || []).concat(ev); }

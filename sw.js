@@ -1,5 +1,5 @@
 // 둥지 테니스 기록 — 오프라인용 서비스 워커
-const CACHE = 'dungji-tennis-v11';
+const CACHE = 'dungji-tennis-v12';
 const SHELL = ['./', './index.html', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './emblem-96.png'];
 
 self.addEventListener('install', e => {

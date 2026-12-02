@@ -158,6 +158,18 @@ button.ghost.purge{color:var(--loss)}
 .notice{font-size:14px}
 .notice ol{margin:6px 0 10px;padding-left:20px}
 .notice .row{gap:6px}
+.pickgrid{display:flex;flex-wrap:wrap;gap:6px}
+.pick{border:1px solid var(--line);background:var(--card);border-radius:18px;padding:5px 12px;cursor:pointer;font-size:14px}
+.pick.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.pick.guest{background:var(--ball);border-color:var(--ball);color:#222}
+.kround h2{font-size:15px;margin-bottom:6px}
+.kgame{display:grid;grid-template-columns:auto 1fr auto 1fr auto;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.kgame:last-of-type{border-bottom:0}
+.kgame .side{font-size:14px}
+.kgame .side.b{text-align:right}
+.kgame .side.win,.kgame .side.win a.p{font-weight:700;color:var(--win)}
+.kgame .score{font-weight:700;min-width:52px;text-align:center;font-variant-numeric:tabular-nums}
+.kdlg{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center;text-align:center;margin-bottom:6px;font-size:14px}
 </style>
 </head>
 <body>
