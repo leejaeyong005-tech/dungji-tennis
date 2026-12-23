@@ -79,7 +79,7 @@ function fromDb(s, players, matches, events, seasons){
   state.drawAt = s ? s.draw_at : 5;
   state.drawMode = s && s.draw_mode === 'exclude' ? 'exclude' : 'half';
   state.seasonUnit = s && ['quarter', 'half', 'year'].includes(s.season_unit) ? s.season_unit : 'half';
-  state.kdkRank = s && ['wins_diff', 'diff', 'rate'].includes(s.kdk_rank) ? s.kdk_rank : 'wins_diff';
+  state.kdkRank = s && ['wins_rate_diff', 'wins_diff', 'diff', 'rate'].includes(s.kdk_rank) ? s.kdk_rank : 'wins_rate_diff';
   state.kdkWin = s && Number.isFinite(+s.kdk_win) && s.kdk_win >= 2 ? +s.kdk_win : 6;
   state.kdkDraw = s ? s.kdk_draw !== false : true;
   state.players = players.map(p => ({ id: p.id, name: p.name, active: p.active !== false, deleted_at: p.deleted_at || null, created_at: p.created_at || null }));
@@ -556,11 +556,12 @@ function eventResult(ev){
 
 /* ---------- KDK ---------- */
 const KDK_RANK = {
+  wins_rate_diff: { label: '승수 → 승률 → 게임 득실', cmp: (x, y) => (y.w - x.w) || (y.rate - x.rate) || (y.diff - x.diff) },
   wins_diff: { label: '승수 → 게임 득실', cmp: (x, y) => (y.w - x.w) || (y.diff - x.diff) },
   diff: { label: '게임 득실 → 승수', cmp: (x, y) => (y.diff - x.diff) || (y.w - x.w) },
   rate: { label: '승률 → 승수 → 게임 득실', cmp: (x, y) => (y.rate - x.rate) || (y.w - x.w) || (y.diff - x.diff) },
 };
-const kdkCmp = () => (KDK_RANK[state.kdkRank] || KDK_RANK.wins_diff).cmp;
+const kdkCmp = () => (KDK_RANK[state.kdkRank] || KDK_RANK.wins_rate_diff).cmp;
 function assignRanksBy(rows, cmp){
   rows.sort(cmp);
   rows.forEach((r, i) => { const p = rows[i - 1]; r.rank = (p && !cmp(p, r)) ? p.rank : i + 1; });
@@ -1154,7 +1155,7 @@ root.addEventListener('change', async e => {
     if (k === 'club') state.club = t.value.trim() || state.club;
     else if (k === 'drawAt') state.drawAt = Math.max(1, parseInt(t.value, 10) || 5);
     else if (k === 'drawMode') state.drawMode = t.value === 'exclude' ? 'exclude' : 'half';
-    else if (k === 'kdkRank') state.kdkRank = KDK_RANK[t.value] ? t.value : 'wins_diff';
+    else if (k === 'kdkRank') state.kdkRank = KDK_RANK[t.value] ? t.value : 'wins_rate_diff';
     else if (k === 'kdkWin') state.kdkWin = Math.max(2, Math.min(9, parseInt(t.value, 10) || 6));
     else if (k === 'kdkDraw') state.kdkDraw = t.value === '1';
     else if (k === 'seasonUnit') { state.seasonUnit = ['quarter', 'half', 'year'].includes(t.value) ? t.value : 'half'; seasonForm = { name: '', start: '', end: '' }; }
